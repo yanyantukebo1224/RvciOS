@@ -1,5 +1,6 @@
 import CoreML
 import Foundation
+import Combine
 
 enum SeedVCComponent: String, CaseIterable, Identifiable {
     case whisperEncoder = "WhisperEncoder"
@@ -42,7 +43,7 @@ final class SeedVCModelStore: ObservableObject {
 
     func loadAvailableModels() async {
         for component in SeedVCComponent.allCases where models[component] == nil {
-            guard let url = Bundle.main.url(
+            guard let url = Bundle.module.url(
                 forResource: component.rawValue,
                 withExtension: "mlmodelc"
             ) else {
