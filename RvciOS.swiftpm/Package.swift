@@ -4,7 +4,7 @@ import AppleProductTypes
 
 let package = Package(
     name: "RvciOS",
-    platforms: [.iOS("17.0")],
+    platforms: [.iOS(.v17)],
     products: [
         .iOSApplication(
             name: "RvciOS",
@@ -14,7 +14,7 @@ let package = Package(
             displayVersion: "0.1.0",
             bundleVersion: "1",
             appIcon: .placeholder,
-            accentColor: .presetColor(.indigo),
+            accentColor: .presetColor(.blue),
             supportedDeviceFamilies: [.pad, .phone],
             supportedInterfaceOrientations: [.portrait, .landscapeLeft, .landscapeRight],
             capabilities: [],
