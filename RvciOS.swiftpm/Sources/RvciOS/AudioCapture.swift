@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import Foundation
 
 private final class AudioFileWriter: @unchecked Sendable {
