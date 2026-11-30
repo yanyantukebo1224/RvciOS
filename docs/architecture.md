@@ -1,51 +1,83 @@
 # RvciOS architecture
 
+## Selected baseline
+
+Start with the upstream Seed-VC V1 non-F0-conditioned Whisper-small preset:
+
+`configs/presets/config_dit_mel_seed_uvit_whisper_small_wavenet.yml`
+
+Checkpoint family: `DiT_seed_v2_uvit_whisper_small_wavenet_bigvgan_pruned.pth`
+
+Do not mix this preset with the F0-conditioned 44.1 kHz preset or the newer V2 AR + CFM path. The selected V1 path uses 22.05 kHz audio and does not run RMVPE.
+
 ## Inference graph
 
 ```text
-                         +--> Content encoder (HuBERT / ContentVec) --+
-Input PCM -> framing ----|                                           |
-                         +--> F0 estimator (RMVPE) -------------------+--> RVC v2 synthesizer
-                                                                     |    (TextEncoder + Flow
-Optional retrieval index -------------------------------------------+     + NSF generator)
-                                                                          |
-                                                                          v
-                                                               waveform chunks
-                                                                          |
-                                                               overlap-add / output
+Source audio (22,050 Hz)                         Reference audio (22,050 Hz)
+       |                                                    |
+       +--> resample to 16 kHz                              +--> resample to 16 kHz
+       |                                                    |
+       v                                                    v
+Whisper feature extraction                           Kaldi fbank (80 bins)
+       |                                                    |
+Whisper-small encoder                                CAMPPlus style encoder
+       |                                                    |
+content features (768-d)                             style embedding (192-d)
+       |                                                    |
+       v                                                    |
+length regulator / content projection (768 -> 512)          |
+       |                                                    |
+       +------------------+---------------------------------+
+                          |
+                          v
+                 DiT / CFM estimator
+           (iterative flow-matching integration)
+                          |
+                    generated mel
+                          |
+                          v
+                    BigVGAN v2
+                          |
+                    output waveform
 ```
 
-The content encoder and F0 estimator are independent branches. Do not serialize them unnecessarily: run them concurrently where Core ML and memory scheduling permit.
+The reference audio also passes through the Whisper encoder and length regulator to create the prompt condition. The source and reference semantic features are not interchangeable.
 
-## Tensor contracts to establish from the selected checkpoint
+## Tensor contracts from the selected upstream preset
 
-| Stage | Contract to verify |
-|---|---|
-| Audio input | sample rate, channel count, normalization, frame length |
-| Content encoder | 768 feature channels for standard RVC v2; exact time stride and padding |
-| F0 estimator | frame rate, voiced/unvoiced representation, pitch units |
-| Synthesizer | feature layout, F0 shape, speaker-id input, output sample rate |
-| Streaming | left/right context, chunk size, overlap, state reset rules |
+| Component | Input | Output / notes |
+|---|---|---|
+| Whisper feature extractor | 16 kHz mono waveform | log-mel features, 80 bins; upstream Whisper processor semantics must be reproduced |
+| Whisper-small encoder | log-mel features | last hidden state; upstream trims to approximately `samples / 320 + 1` frames |
+| CAMPPlus | Kaldi fbank, `[B, T, 80]` | style vector `[B, 192]` |
+| Length regulator | Whisper features `[B, T, 768]`, target mel length | conditioning `[B, T_mel, 512]` |
+| DiT estimator / CFM | noisy mel `[B, 80, T]`, prompt, style, conditioning, time | velocity field used by Euler flow integration |
+| BigVGAN | generated mel `[B, 80, T]` | waveform at 22,050 Hz |
 
-The 768-dimensional statement is the standard RVC v2 feature width, not a substitute for inspecting the chosen checkpoint and its configuration.
+All shapes above are batch-one planning contracts. Actual sequence lengths, padding, masks, and boundary behavior must be captured from the exact checkpoint and upstream preprocessing code before export.
 
-## Export strategy
+## Core ML split
 
-Export components separately first. This makes numerical parity failures attributable to one component and avoids tracing a huge dynamic graph before its interfaces are understood.
+Initial export boundaries:
 
-Potential conversion hazards to test:
-- dynamic sequence lengths and tracing assumptions
-- recurrent operations in RMVPE
-- weight normalization and transposed convolutions in the NSF generator
-- unsupported or shape-sensitive operations in the checkpoint's exact implementation
+1. `WhisperEncoder`: fixed 30-second Whisper feature input first; optimize variable-length handling later.
+2. `CAMPPlus`: variable frame length if supported; otherwise export a documented fixed window and reproduce pooling semantics.
+3. `SeedVCDiT`: includes the content projection / length regulator and the DiT estimator. The CFM Euler loop stays in Swift initially so the number of integration steps can be controlled without retracing the neural network.
+4. `BigVGAN`: mel-to-waveform model. Validate output length and boundary padding carefully.
 
-Do not silently replace an unsupported operation with a different algorithm. Record any approximation and measure its effect.
+The CFM loop is not a single neural-network layer. Each step evaluates the estimator with the current noisy mel, timestep, prompt, style, and source condition. Do not collapse the loop into a static trace unless a separate experiment proves it preserves the upstream solver.
 
-## Milestones
+## Runtime responsibilities
 
-- M0: checkpoint/config inventory
-- M1: reference inference and golden tensors
-- M2: Core ML export for content encoder and F0 estimator
-- M3: Core ML export for synthesizer
-- M4: iPad offline parity test
-- M5: streaming audio engine and latency profiling
+- Swift / Accelerate: audio resampling, framing, mel/fbank preprocessing, length bookkeeping, CFM Euler loop, chunk stitching.
+- Core ML: neural network components.
+- AVFoundation: microphone capture, audio file import, playback.
+- Local storage: compiled models, cached reference conditioning, user-selected reference audio.
+
+## Correctness rules
+
+- Keep the source and reference branches distinct.
+- Keep the exact sample rates and preprocessing constants attached to the selected preset.
+- Use golden tensors generated by upstream PyTorch for each component.
+- Compare max absolute error, mean absolute error, and waveform listening tests.
+- Do not add quantization until floating-point parity and full-pipeline audio quality are established.
