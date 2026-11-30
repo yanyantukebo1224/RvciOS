@@ -1,0 +1,16 @@
+{
+  "baseline": "Seed-VC V1 DiT / Whisper-small / non-F0",
+  "upstream": "https://github.com/Plachtaa/seed-vc",
+  "config": "configs/presets/config_dit_mel_seed_uvit_whisper_small_wavenet.yml",
+  "checkpoint": "DiT_seed_v2_uvit_whisper_small_wavenet_bigvgan_pruned.pth",
+  "audio_sample_rate": 22050,
+  "whisper_sample_rate": 16000,
+  "mel": { "n_fft": 1024, "win_length": 1024, "hop_length": 256, "n_mels": 80 },
+  "components": [
+    { "id": "whisper_encoder", "bundle_name": "WhisperEncoder", "input": "Whisper log-mel features", "output": "last_hidden_state, 768 channels" },
+    { "id": "campplus", "bundle_name": "CAMPPlus", "input": "Kaldi fbank, 80 bins", "output": "style embedding, 192 dimensions" },
+    { "id": "dit", "bundle_name": "SeedVCDiT", "input": "noisy mel, prompt, time, style, content condition", "output": "flow velocity" },
+    { "id": "bigvgan", "bundle_name": "BigVGAN", "input": "generated mel, 80 bins", "output": "22.05 kHz waveform" }
+  ],
+  "quantization": "deferred"
+}
